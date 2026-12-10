@@ -3443,6 +3443,108 @@
         PurchInvoice.BuyFromContactEmail.AssertEquals(ContactEmail);
     end;
 
+    [Test]
+    [Scope('OnPrem')]
+    procedure MixedSignLinesPricesInclVATAmountsMatchVATAmountLines()
+    var
+        PurchaseHeader: Record "Purchase Header";
+        VATPostingSetup: Record "VAT Posting Setup";
+        GLAccount: Record "G/L Account";
+        GLAccountNo: Code[20];
+    begin
+        // [FEATURE] [Prices Including VAT] [Rounding]
+        // [SCENARIO 11088] Rounding of positive and negative lines is distributed separately, matching the VAT Amount Lines that are grouped by sign.
+        Initialize();
+
+        // [GIVEN] Purchase Invoice with "Prices Including VAT" and a G/L Account with 7% Normal VAT
+        CreatePurchInvoiceWithVATSetup(PurchaseHeader, VATPostingSetup, 7, true);
+        GLAccountNo := LibraryERM.CreateGLAccountWithVATPostingSetup(VATPostingSetup, GLAccount."Gen. Posting Type"::Purchase);
+
+        // [GIVEN] A line with Quantity = 1 and "Direct Unit Cost" = 3300
+        CreatePurchLineWithQtyAndDirectUnitCost(PurchaseHeader, GLAccountNo, 1, 3300);
+
+        // [WHEN] A line with Quantity = -1 and "Direct Unit Cost" = 1650 is added
+        CreatePurchLineWithQtyAndDirectUnitCost(PurchaseHeader, GLAccountNo, -1, 1650);
+
+        // [THEN] Totals of the positive line are equal to the positive VAT Amount Line (Amount = 3084.11)
+        VerifyPurchLineTotalsMatchVATAmountLine(PurchaseHeader, true);
+
+        // [THEN] Totals of the negative line are equal to the negative VAT Amount Line (Amount = -1542.06, not -1542.05)
+        VerifyPurchLineTotalsMatchVATAmountLine(PurchaseHeader, false);
+    end;
+
+    [Test]
+    [Scope('OnPrem')]
+    procedure MixedSignLinesPricesExclVATAmountsMatchVATAmountLines()
+    var
+        PurchaseHeader: Record "Purchase Header";
+        VATPostingSetup: Record "VAT Posting Setup";
+        GLAccount: Record "G/L Account";
+        GLAccountNo: Code[20];
+        i: Integer;
+    begin
+        // [FEATURE] [Rounding]
+        // [SCENARIO 11088] VAT rounding of positive and negative lines is distributed separately, matching the VAT Amount Lines that are grouped by sign.
+        Initialize();
+
+        // [GIVEN] Purchase Invoice without "Prices Including VAT" and a G/L Account with 10% Normal VAT
+        CreatePurchInvoiceWithVATSetup(PurchaseHeader, VATPostingSetup, 10, false);
+        GLAccountNo := LibraryERM.CreateGLAccountWithVATPostingSetup(VATPostingSetup, GLAccount."Gen. Posting Type"::Purchase);
+
+        // [GIVEN] 2 lines with Quantity = 1 and "Direct Unit Cost" = 10.05
+        for i := 1 to 2 do
+            CreatePurchLineWithQtyAndDirectUnitCost(PurchaseHeader, GLAccountNo, 1, 10.05);
+
+        // [WHEN] A line with Quantity = -1 and "Direct Unit Cost" = 10.05 is added
+        CreatePurchLineWithQtyAndDirectUnitCost(PurchaseHeader, GLAccountNo, -1, 10.05);
+
+        // [THEN] Totals of the positive lines are equal to the positive VAT Amount Line
+        VerifyPurchLineTotalsMatchVATAmountLine(PurchaseHeader, true);
+
+        // [THEN] Totals of the negative line are equal to the negative VAT Amount Line ("Amount Including VAT" = -11.06)
+        VerifyPurchLineTotalsMatchVATAmountLine(PurchaseHeader, false);
+    end;
+
+    local procedure CreatePurchInvoiceWithVATSetup(var PurchaseHeader: Record "Purchase Header"; var VATPostingSetup: Record "VAT Posting Setup"; VATRate: Decimal; PricesInclVAT: Boolean)
+    begin
+        LibraryERM.CreateVATPostingSetupWithAccounts(VATPostingSetup, VATPostingSetup."VAT Calculation Type"::"Normal VAT", VATRate);
+        LibraryPurchase.CreatePurchHeader(PurchaseHeader, PurchaseHeader."Document Type"::Invoice, LibraryPurchase.CreateVendorNo());
+        PurchaseHeader.Validate("VAT Bus. Posting Group", VATPostingSetup."VAT Bus. Posting Group");
+        PurchaseHeader.Validate("Prices Including VAT", PricesInclVAT);
+        PurchaseHeader.Modify(true);
+    end;
+
+    local procedure CreatePurchLineWithQtyAndDirectUnitCost(PurchaseHeader: Record "Purchase Header"; GLAccountNo: Code[20]; Qty: Decimal; DirectUnitCost: Decimal)
+    var
+        PurchaseLine: Record "Purchase Line";
+    begin
+        LibraryPurchase.CreatePurchaseLine(PurchaseLine, PurchaseHeader, PurchaseLine.Type::"G/L Account", GLAccountNo, Qty);
+        PurchaseLine.Validate("Direct Unit Cost", DirectUnitCost);
+        PurchaseLine.Modify(true);
+    end;
+
+    local procedure VerifyPurchLineTotalsMatchVATAmountLine(PurchaseHeader: Record "Purchase Header"; IsPositive: Boolean)
+    var
+        PurchaseLine: Record "Purchase Line";
+        TempVATAmountLine: Record "VAT Amount Line" temporary;
+        QtyType: Option General,Invoicing,Shipping;
+    begin
+        PurchaseLine.CalcVATAmountLines(QtyType::General, PurchaseHeader, PurchaseLine, TempVATAmountLine);
+        TempVATAmountLine.SetRange(Positive, IsPositive);
+        TempVATAmountLine.FindFirst();
+
+        PurchaseLine.Reset();
+        PurchaseLine.SetRange("Document Type", PurchaseHeader."Document Type");
+        PurchaseLine.SetRange("Document No.", PurchaseHeader."No.");
+        if IsPositive then
+            PurchaseLine.SetFilter("Line Amount", '>=0')
+        else
+            PurchaseLine.SetFilter("Line Amount", '<0');
+        PurchaseLine.CalcSums(Amount, "Amount Including VAT");
+        Assert.AreEqual(TempVATAmountLine."VAT Base", PurchaseLine.Amount, AmountMustSameErr);
+        Assert.AreEqual(TempVATAmountLine."Amount Including VAT", PurchaseLine."Amount Including VAT", AmountMustSameErr);
+    end;
+
     local procedure Initialize()
     var
         ICSetup: Record "IC Setup";

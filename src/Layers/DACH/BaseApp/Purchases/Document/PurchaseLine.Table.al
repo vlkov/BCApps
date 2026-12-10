@@ -5686,6 +5686,15 @@ table 39 "Purchase Line"
         end;
     end;
 
+    local procedure SetPurchLineSignFilter(var PurchLine: Record "Purchase Line"; LineAmount: Decimal)
+    begin
+        // VAT Amount Lines are grouped by sign (see FindVATAmountLine), so running totals must not mix positive and negative lines
+        if LineAmount >= 0 then
+            PurchLine.SetFilter("Line Amount", '>=0')
+        else
+            PurchLine.SetFilter("Line Amount", '<0');
+    end;
+
     /// <summary>
     /// Updates amounts, vat amounts and vat procentage of the purchase line.
     /// </summary>
@@ -5743,6 +5752,8 @@ table 39 "Purchase Line"
                   "VAT Calculation Type"::"No Taxable VAT"]) and ("VAT %" <> 0))
             then begin
                 PurchLine2.SetFilter("VAT %", '<>0');
+                if "VAT Calculation Type" <> "VAT Calculation Type"::"Sales Tax" then
+                    SetPurchLineSignFilter(PurchLine2, "Line Amount");
                 if not PurchLine2.IsEmpty() then begin
                     PurchLine2.CalcSums("Line Amount", "Inv. Discount Amount", Amount, "Amount Including VAT", "Quantity (Base)", "VAT Difference");
                     TotalLineAmount := PurchLine2."Line Amount";
